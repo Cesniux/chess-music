@@ -432,6 +432,15 @@ async function main() {
     await closeAll(tab, popup);
   });
 
+  await check('lichess: while a clock is ticking on the page, nothing is asked at all', async () => {
+    api.set(lichessExportUrl('QrSt9012'), json({ ...lichessFinished, id: 'QrSt9012' }));
+    const before = requests.length;
+    const { tab, popup } = await openPlayerFor('https://lichess.org/QrSt9012', lichessGamePage({ clockRunning: true }));
+    assert.equal(await text(popup, 'message-title'), 'This game is still being played');
+    assert.deepEqual(requests.slice(before).filter((u) => u.includes('/game/export/')), []);
+    await closeAll(tab, popup);
+  });
+
   await check('lichess: other pages are not mistaken for games', async () => {
     const { tab, popup } = await openPlayerFor('https://lichess.org/training', plainPage);
     assert.equal(await text(popup, 'message-title'), 'This page is not one game');
@@ -483,7 +492,7 @@ async function main() {
       /^https:\/\/api\.chess\.com\/pub\/player\/[a-z0-9_-]+\/games\/\d{4}\/\d{2}$/,
       /^https:\/\/lichess\.org\/game\/export\/[A-Za-z0-9]{8}\?clocks=true&evals=false/,
       /^https:\/\/www\.chess\.com\/(game\/live\/\d+|play\/online)$/, // the pretend pages themselves
-      /^https:\/\/lichess\.org\/(AbCd1234\/black|WxYz5678|training)$/,
+      /^https:\/\/lichess\.org\/(AbCd1234\/black|WxYz5678|QrSt9012|training)$/,
       /^https:\/\/example\.org\//,
     ];
     const strange = [...new Set(requests)].filter((u) => !allowed.some((re) => re.test(u)));

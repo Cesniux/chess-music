@@ -699,5 +699,7 @@ $('copy-details').addEventListener('click', async () => {
 
 setupCredit({ mini: $('mini'), button: $('check-me'), links: $('links') });
 window.addEventListener('pagehide', stopPlayer);
+// The listen-now demo page (tools/make-demo.mjs) switches between example games with this.
+window.addEventListener('chess-music-reload', () => load({ fresh: true }));
 
 load();

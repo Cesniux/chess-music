@@ -341,6 +341,15 @@ test('lichess: a game in progress is refused and nothing of it is kept', async (
   );
 });
 
+test('lichess: a ticking clock on the page means nothing is asked at all', async () => {
+  const net = fakeNet({ [lichessExportUrl('AbCd1234')]: { json: json('lichess-export-finished.json') } });
+  await assert.rejects(
+    loadLichessGame({ clockRunning: true }, { id: 'AbCd1234' }, { fetchJson: net.fetchJson }),
+    (e) => e.code === 'in-progress',
+  );
+  assert.equal(net.asked.length, 0);
+});
+
 test('lichess: who am I? name first, then the address, then the board', async () => {
   const finished = json('lichess-export-finished.json');
   const net = fakeNet({ [lichessExportUrl('AbCd1234')]: { json: finished } });

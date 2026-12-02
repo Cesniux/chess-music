@@ -55,8 +55,13 @@ After you change a file, press the round arrow on the Chess Music card in `chrom
 | Chess.com | After your click: the game number in the address, the two names beside the board, and which way the board is turned. | The public API: `https://api.chess.com/pub/player/{username}/games/{YYYY}/{MM}` |
 | Lichess | After your click: the game ID in the address (and who is signed in, to know which side is yours). | The official export: `https://lichess.org/game/export/{gameId}?clocks=true` (asked with `evals=false`, so no engine data is ever fetched) |
 
-If Chess.com's public API does not have the game yet, and the page itself shows the final result,
-the extension plays the moves that the page shows, and tells you so. You can look again later for the exact clock times.
+A game that has only just ended needs a few seconds to reach Chess.com's public API. If the first look comes
+too early, the extension waits a few seconds and looks once more (in the other player's record, which is a
+different address). If the page itself shows the final result, the extension plays the moves that the page shows
+in the meantime, tells you so, and offers the exact clock times when they arrive.
+
+Game numbers grow with time, so the extension can tell whether a game is newer or older than the published ones.
+An older game is followed back month by month, six months at most.
 
 ## Rules this project keeps
 
@@ -74,8 +79,9 @@ What follows from them, and how the code keeps it:
   not even the rules of chess: the note is read from the move's own text.
 - **Nothing while a game is being played.** The only permission is `activeTab`: Chrome gives access to the
   page only when you click the icon. There is no background part and no script that sits in the page.
-  On Lichess a game that is still running is refused. On Chess.com the public API only lists finished games,
-  and the page's moves are read only when the page shows a final result.
+  On Lichess a game that is still running is refused; when a clock is ticking on the page, its record is not
+  even asked for. On Chess.com the public API only lists finished games, and the page's moves are read only
+  when the page shows a final result.
 - **Clearly different from Chess.com.** Own name, own colours (night blue, gold, violet), own little pieces,
   no Chess.com board colours, pieces, sounds or feature names. The player says it is not affiliated.
 - **Free.** Nothing is sold inside it.
@@ -114,7 +120,7 @@ extension/
   src/sources.js         Chess.com public API and Lichess export
   lib/lamejs/            the MP3 encoder (LGPL), unchanged, with its licence
 tests/                   unit tests, and end-to-end tests in a real Chromium
-tools/                   make the icons, copy lamejs, make a ZIP
+tools/                   make the icons, copy lamejs, make a ZIP, build a listen-now demo page
 ```
 
 ```bash

@@ -423,6 +423,10 @@ export function gameFromLichessExport(json) {
 /** Lichess: page facts in, game out. env: { fetchJson } */
 export async function loadLichessGame(page, id, env) {
   if (!id || !id.id) throw new GameError('no-game', 'Open a finished game on Lichess, then click the icon again.');
+  if (page && page.clockRunning) {
+    // The page shows a ticking clock. Nothing is asked, nothing is read.
+    throw new GameError('in-progress', 'This game is still being played.', { tried: [], names: [] });
+  }
   const url = lichessExportUrl(id.id);
   let res;
   try {

@@ -77,10 +77,12 @@ export function chessComGamePage(options) {
 </body></html>`;
 }
 
-export function lichessGamePage({ user = null, orientation = 'white' } = {}) {
+export function lichessGamePage({ user = null, orientation = 'white', clockRunning = false } = {}) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>Pretend game • lichess.org</title></head>
 <body class="pretend-lichess"${user ? ` data-user="${user}"` : ''}>
-  <main class="round"><div class="round__app"><div class="cg-wrap orientation-${orientation} manipulable"></div></div></main>
+  <main class="round"><div class="round__app"><div class="cg-wrap orientation-${orientation} manipulable"></div>
+    <div class="rclock rclock-top${clockRunning ? ' running' : ''}"><div class="time">2:13</div></div>
+    <div class="rclock rclock-bottom"><div class="time">1:58</div></div></div></main>
   <p>Pretend page for tests. Not a real Lichess page.</p>
 </body></html>`;
 }

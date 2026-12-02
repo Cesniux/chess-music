@@ -29,6 +29,8 @@ export function readGamePage() {
       out.orientation = !wrap ? null
         : wrap.classList.contains('orientation-black') ? 'b'
         : wrap.classList.contains('orientation-white') ? 'w' : null;
+      // A clock that is ticking means the game is being played: then we do not even ask for its record.
+      out.clockRunning = Boolean(document.querySelector('.rclock.running'));
       return out;
     }
 
