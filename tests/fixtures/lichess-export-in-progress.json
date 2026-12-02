@@ -1,0 +1,65 @@
+{
+ "id": "WxYz5678",
+ "rated": true,
+ "variant": "standard",
+ "speed": "blitz",
+ "perf": "blitz",
+ "createdAt": 1796234006999,
+ "lastMoveAt": 1796234126310,
+ "status": "started",
+ "source": "pool",
+ "players": {
+  "white": {
+   "user": {
+    "name": "Kira",
+    "id": "kira"
+   },
+   "rating": 2740
+  },
+  "black": {
+   "user": {
+    "name": "Leo",
+    "id": "leo"
+   },
+   "rating": 2768
+  }
+ },
+ "moves": "e4 d6 d4 Nf6 Nc3 e5 Nf3 Nbd7 Bc4 Be7 O-O O-O a4 c6 Re1 h6 h3 Qc7 Ba2 b6 d5 Bb7 dxc6 Bxc6 Nb5 Qb7 Nxd6 Bxd6 Qxd6 Nxe4",
+ "clocks": [
+  18000,
+  18000,
+  17872,
+  17952,
+  17764,
+  17760,
+  17635,
+  17654,
+  17452,
+  17385,
+  17315,
+  17318,
+  17152,
+  17221,
+  17038,
+  16714,
+  16874,
+  15755,
+  16651,
+  15136,
+  16391,
+  14878,
+  16215,
+  14779,
+  15036,
+  13946,
+  14558,
+  13946,
+  14481,
+  13929
+ ],
+ "clock": {
+  "initial": 180,
+  "increment": 0,
+  "totalTime": 180
+ }
+}

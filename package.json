@@ -1,0 +1,17 @@
+{
+  "name": "chess-music",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chess Music: a free Chrome extension that turns a finished chess game into music. This file is only for the tests; the extension itself is the plain folder ./extension.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\"",
+    "test:e2e": "node tests/e2e/run.mjs",
+    "icons": "node tools/make-icons.mjs",
+    "zip": "node tools/make-zip.mjs"
+  },
+  "devDependencies": {
+    "lamejs": "^1.2.1",
+    "midi-file": "^1.2.4"
+  }
+}

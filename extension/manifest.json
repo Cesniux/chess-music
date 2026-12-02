@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Chess Music",
+  "short_name": "Chess Music",
+  "version": "0.1.0",
+  "description": "Turn a finished chess game into music. Free. Compatible with Chess.com and Lichess; not affiliated with either.",
+  "minimum_chrome_version": "110",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Chess Music: hear this finished game",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "permissions": ["activeTab", "scripting"]
+}

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chess Music</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="top">
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="#241f47"/>
+      <rect x="6" y="18" width="5" height="5" fill="#ffcf6b"/>
+      <rect x="11" y="23" width="5" height="5" fill="#ffcf6b"/>
+      <rect x="11" y="18" width="5" height="5" fill="#b89cff"/>
+      <rect x="6" y="23" width="5" height="5" fill="#b89cff"/>
+      <rect x="14" y="5" width="2.6" height="15" fill="#f6f1e7"/>
+      <path d="M16.6 5c5 1 8 3.6 8.6 8.4-2.4-2.6-5-3.6-8.6-3.6z" fill="#f6f1e7"/>
+    </svg>
+    <h1>Chess Music</h1>
+    <span class="grow"></span>
+    <button id="about-toggle" class="quiet" type="button" aria-expanded="false" aria-controls="about">About</button>
+  </header>
+
+  <!-- Waiting -->
+  <section id="view-loading" class="view message">
+    <div class="pulse" aria-hidden="true"><i></i><i></i><i></i></div>
+    <p id="loading-text">Listening for your game…</p>
+  </section>
+
+  <!-- Something to tell -->
+  <section id="view-message" class="view message" hidden>
+    <h2 id="message-title"></h2>
+    <p id="message-body"></p>
+    <form id="name-form" hidden>
+      <label for="name-input">Chess.com username</label>
+      <div class="row">
+        <input id="name-input" type="text" autocomplete="off" spellcheck="false" maxlength="30" placeholder="for example: anna">
+        <button class="solid" type="submit">Find the game</button>
+      </div>
+    </form>
+    <button id="retry" class="solid" type="button" hidden>Try again</button>
+  </section>
+
+  <!-- The player -->
+  <section id="view-player" class="view" hidden>
+    <div class="game" id="game">
+      <div class="side white">
+        <span class="dot" aria-hidden="true"></span>
+        <span class="who" id="white-name"></span>
+        <span class="rating" id="white-rating"></span>
+      </div>
+      <div class="result" id="result"></div>
+      <div class="side black">
+        <span class="rating" id="black-rating"></span>
+        <span class="who" id="black-name"></span>
+        <span class="dot" aria-hidden="true"></span>
+      </div>
+      <p class="facts" id="facts"></p>
+    </div>
+
+    <div class="stage">
+      <div class="boardwrap">
+        <canvas id="board" width="320" height="320" role="img" aria-label="The squares light up as their notes play"></canvas>
+      </div>
+      <div class="now">
+        <div class="note" id="note-name" aria-live="off">&nbsp;</div>
+        <div class="move" id="note-move">&nbsp;</div>
+        <div class="transport">
+          <button id="play" class="play" type="button" aria-label="Play">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path id="play-shape" d="M8 5v14l11-7z"/></svg>
+          </button>
+          <div class="clock"><span id="time-now">0:00</span><span class="of"> / </span><span id="time-all">0:00</span></div>
+        </div>
+        <div class="length" role="radiogroup" aria-label="Length of the song">
+          <button type="button" role="radio" data-length="30" aria-checked="false">Short</button>
+          <button type="button" role="radio" data-length="60" aria-checked="true">Normal</button>
+          <button type="button" role="radio" data-length="120" aria-checked="false">Long</button>
+        </div>
+      </div>
+    </div>
+
+    <canvas id="timeline" width="664" height="88" role="slider" tabindex="0" aria-label="Position in the song" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></canvas>
+    <p class="rhythm" id="rhythm"></p>
+    <p class="notice" id="notice" hidden></p>
+
+    <div class="keep">
+      <button id="save-mp3" class="solid wide" type="button">
+        <span class="label">Download the song (MP3)</span>
+        <span class="bar" aria-hidden="true"><i id="mp3-bar"></i></span>
+      </button>
+      <div class="midi">
+        <span class="midi-label">MIDI</span>
+        <button id="save-mine" class="soft" type="button">My moves</button>
+        <button id="save-opponent" class="soft" type="button">Opponent</button>
+        <button id="save-both" class="soft" type="button">Both</button>
+      </div>
+      <p class="me"><span id="me-text"></span> <button id="me-switch" class="link" type="button">Switch</button></p>
+    </div>
+  </section>
+
+  <!-- About: where the game came from, and the small print -->
+  <section id="about" class="about" hidden>
+    <h2>About</h2>
+    <p>One note per move: the square the piece lands on. The file is the note name (a b c d e f g h play A B♭ C D E F G B), the rank is the octave. Each note sounds when its move was played, and the whole game is squeezed evenly.</p>
+    <p>Chess Music only reads a page after you click its icon, and only makes music from finished games. No engine, no move hints, nothing while a game is being played.</p>
+    <p>MP3 files are made with <a href="https://github.com/zhuker/lamejs" target="_blank" rel="noopener">lamejs</a>, a JavaScript port of <a href="https://lame.sourceforge.net" target="_blank" rel="noopener">LAME</a>, used under the LGPL.</p>
+    <h3>Where this game came from</h3>
+    <pre id="details" tabindex="0">Nothing yet.</pre>
+    <button id="copy-details" class="soft" type="button">Copy these details</button>
+  </section>
+
+  <footer>
+    <div class="credit">
+      <p class="made">Made by Wheels of Doma · <button id="check-me" class="link" type="button" aria-expanded="false" aria-controls="links">Check me</button></p>
+      <div class="mini" id="mini" aria-label="A tiny board. Roll the wheel so that it gives check."></div>
+    </div>
+    <p class="links" id="links" hidden>
+      <a href="https://www.instagram.com/wheelsofdoma/" target="_blank" rel="noopener">Instagram</a>
+      <a href="https://youtu.be/MQGZ3elUZM4" target="_blank" rel="noopener">YouTube</a>
+      <a href="https://open.spotify.com/artist/66mCJQr1jpi8AKM0d5ofTF" target="_blank" rel="noopener">Spotify</a>
+    </p>
+    <p class="small">Compatible with Chess.com and Lichess. Not affiliated with, or endorsed by, Chess.com or Lichess.</p>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
