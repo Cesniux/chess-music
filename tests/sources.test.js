@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 import {
-  identifyPage, loadChessComGame, loadLichessGame, gameFromLichessExport, gameFromChessComApi,
-  publicApiUrl, lichessExportUrl, GameError,
+  identifyPage, loadChessComGame, lookAgainChessCom, findInPublicApi, loadLichessGame, gameFromLichessExport,
+  gameFromChessComApi, publicApiUrl, lichessExportUrl, GameError, MONTHS_BACK,
 } from '../extension/src/sources.js';
 import { buildSong } from '../extension/src/song.js';
 
@@ -32,6 +32,12 @@ function fakeNet(table) {
   };
   return { fetchJson, asked, maxBusy: () => maxBusy };
 }
+
+/** A pretend monthly archive holding live games with these numbers. */
+const monthOf = (...numbers) => ({ games: numbers.map((n) => ({ url: `https://www.chess.com/game/live/${n}` })) });
+/** The real example game, under another number. */
+const gameNumbered = (n) => ({ ...archive.games[0], url: `https://www.chess.com/game/live/${n}` });
+const api = (name, month) => `https://api.chess.com/pub/player/${name}/games/${month}`;
 
 test('recognising pages by their address', () => {
   assert.deepEqual(identifyPage('https://www.chess.com/game/live/100000000001'), { site: 'chess.com', kind: 'live', id: '100000000001' });
@@ -82,21 +88,94 @@ test('chess.com: finds the game in the public API by its number', async () => {
   assert.equal(buildSong(game).even, false);
 });
 
-test('chess.com: asks one address at a time, me first, then my opponent, then last month', async () => {
+test('chess.com: an empty month looks one month back, one address at a time', async () => {
   const net = fakeNet({
     'https://api.chess.com/pub/player/ben/games/2026/12': { json: { games: [] } },
-    'https://api.chess.com/pub/player/anna/games/2026/12': { json: { games: [] } },
     'https://api.chess.com/pub/player/ben/games/2026/11': { json: archive },
   });
   const page = { bottom: 'Ben', top: 'Anna', flipped: true, finished: false, diag: {} };
   const game = await loadChessComGame(page, { kind: 'live', id: '100000000002' }, { fetchJson: net.fetchJson, now: NOW });
   assert.deepEqual(net.asked.map((a) => a.url), [
     'https://api.chess.com/pub/player/ben/games/2026/12',
-    'https://api.chess.com/pub/player/anna/games/2026/12',
     'https://api.chess.com/pub/player/ben/games/2026/11',
   ]);
   assert.equal(net.maxBusy(), 1, 'never two requests at once');
   assert.equal(game.timeControlText, '3+2');
+});
+
+test('chess.com: a game newer than everything published is "not ready" after ONE request', async () => {
+  const net = fakeNet({ [api('ben', '2026/12')]: { json: monthOf(5000001, 5000002, 5000009) } });
+  const page = { bottom: 'Ben', top: 'Anna', flipped: false, finished: false, diag: { list: 'wc-simple-move-list' } };
+  await assert.rejects(
+    loadChessComGame(page, { kind: 'live', id: '5000010' }, { fetchJson: net.fetchJson, now: NOW }),
+    (e) => e.code === 'not-ready' && e.details.verdict === 'newer' && e.details.lookAgain.name === 'Anna',
+  );
+  assert.equal(net.asked.length, 1, 'no pointless look into last month, no second player yet');
+});
+
+test('chess.com: the second look asks the other player once, and finds a game that has just been published', async () => {
+  const page = { bottom: 'Ben', top: 'Anna', flipped: true, finished: false, diag: {} };
+  const id = { kind: 'live', id: '5000010' };
+  const still = fakeNet({ [api('anna', '2026/12')]: { json: monthOf(5000003) } });
+  assert.equal(await lookAgainChessCom(page, id, 'Anna', { fetchJson: still.fetchJson, now: NOW }), null);
+  assert.equal(still.asked.length, 1);
+  const there = fakeNet({ [api('anna', '2026/12')]: { json: { games: [{ url: 'https://www.chess.com/game/live/5000003' }, gameNumbered(5000010)] } } });
+  const game = await lookAgainChessCom(page, id, 'Anna', { fetchJson: there.fetchJson, now: NOW });
+  assert.equal(game.source, 'public-api');
+  assert.equal(game.me, 'b');
+  assert.equal(game.moves.length, 76);
+  assert.deepEqual(there.asked.map((a) => a.url), [api('anna', '2026/12')]);
+});
+
+test('chess.com: an older game is followed back month by month', async () => {
+  const net = fakeNet({
+    [api('ben', '2026/12')]: { json: monthOf(9000001, 9000050) },
+    [api('ben', '2026/11')]: { json: monthOf(8000001, 8000700) },
+    [api('ben', '2026/10')]: { json: { games: [] } }, // a month without play
+    [api('ben', '2026/09')]: { json: { games: [{ url: 'https://www.chess.com/game/live/6000001' }, gameNumbered(6000500), { url: 'https://www.chess.com/game/live/6000900' }] } },
+  });
+  const page = { bottom: 'Ben', top: 'Anna', flipped: true, finished: true, diag: {} };
+  const game = await loadChessComGame(page, { kind: 'live', id: '6000500' }, { fetchJson: net.fetchJson, now: NOW });
+  assert.equal(game.source, 'public-api');
+  assert.deepEqual(net.asked.map((a) => a.url), ['2026/12', '2026/11', '2026/10', '2026/09'].map((m) => api('ben', m)));
+  assert.equal(net.maxBusy(), 1);
+});
+
+test(`chess.com: an older game that is not found stops after ${MONTHS_BACK} months back`, async () => {
+  const table = {};
+  for (const m of ['2026/12', '2026/11', '2026/10', '2026/09', '2026/08', '2026/07', '2026/06', '2026/05']) table[api('ben', m)] = { json: monthOf(7000001, 7000002) };
+  const net = fakeNet(table);
+  const page = { bottom: 'Ben', top: 'Anna', finished: false, diag: {} };
+  await assert.rejects(
+    loadChessComGame(page, { kind: 'live', id: '1000' }, { fetchJson: net.fetchJson, now: NOW }),
+    (e) => e.code === 'not-found' && /6 months back/.test(e.message),
+  );
+  assert.equal(net.asked.length, MONTHS_BACK + 1);
+  assert.ok(net.asked.every((a) => a.url.includes('/ben/')), 'the other player would only give the same answer');
+});
+
+test('chess.com: a number that falls between two months is not in this record', async () => {
+  const net = fakeNet({
+    [api('ben', '2026/12')]: { json: monthOf(9000001, 9000050) },
+    [api('ben', '2026/11')]: { json: monthOf(8000001, 8000700) },
+    [api('anna', '2026/12')]: { json: { games: [gameNumbered(8500000), { url: 'https://www.chess.com/game/live/9990000' }] } },
+  });
+  const look = await findInPublicApi({ kind: 'live', id: '8500000' }, 'ben', { fetchJson: net.fetchJson, now: NOW });
+  assert.equal(look.verdict, 'not-there');
+  assert.equal(look.tried.length, 2);
+});
+
+test('chess.com: a wrong or unknown name falls through to the next name', async () => {
+  // "Spectator" is some other name seen on the page; the game is inside their month's range but not theirs.
+  const net = fakeNet({
+    [api('spectator', '2026/12')]: { json: monthOf(5000001, 5000900) },
+    [api('anna', '2026/12')]: { json: { games: [{ url: 'https://www.chess.com/game/live/5000100' }, gameNumbered(5000500)] } },
+  });
+  const page = { bottom: null, top: null, candidates: ['Spectator', 'Ghost', 'Anna'], finished: false, diag: {} };
+  const game = await loadChessComGame(page, { kind: 'live', id: '5000500' }, { fetchJson: net.fetchJson, now: NOW });
+  assert.equal(game.white.name, 'Anna');
+  // Spectator: in range but missing. Ghost: unknown player (404). Anna: found.
+  assert.deepEqual(net.asked.map((a) => a.url), [api('spectator', '2026/12'), api('ghost', '2026/12'), api('anna', '2026/12')]);
 });
 
 test('chess.com: January looks back into December of the year before', async () => {
@@ -113,9 +192,10 @@ test('chess.com: January looks back into December of the year before', async () 
 test('chess.com: a live game number does not match a daily game with the same number', async () => {
   const net = fakeNet({ 'https://api.chess.com/pub/player/ben/games/2026/12': { json: archive }, 'https://api.chess.com/pub/player/ben/games/2026/11': { json: { games: [] } } });
   const page = { bottom: 'Ben', top: null, finished: false, diag: {} };
+  // As a live game, 200000001 would be far older than Ben's live games: it is looked for further back, and not found.
   await assert.rejects(
     loadChessComGame(page, { kind: 'live', id: '200000001' }, { fetchJson: net.fetchJson, now: NOW }),
-    (e) => e instanceof GameError && e.code === 'not-ready',
+    (e) => e instanceof GameError && e.code === 'not-found',
   );
   const game = await loadChessComGame(page, { kind: 'daily', id: '200000001' }, { fetchJson: net.fetchJson, now: NOW });
   assert.equal(game.timeControlText, '1 day per move');
@@ -128,7 +208,8 @@ test('chess.com: not in the public API and no finished page -> "not ready", noth
   const page = { bottom: 'Ben', top: 'Anna', flipped: false, finished: false, diag: { list: 'wc-simple-move-list' } };
   await assert.rejects(
     loadChessComGame(page, { kind: 'live', id: '999' + '0000000' }, { fetchJson: net.fetchJson, now: NOW }),
-    (e) => e instanceof GameError && e.code === 'not-ready' && /not finished yet/.test(e.message) && e.details.tried.length === 3,
+    (e) => e instanceof GameError && e.code === 'not-ready' && /not finished yet/.test(e.message) && e.details.tried.length === 2
+      && e.details.lookAgain.name === 'Anna',
   );
 });
 
@@ -141,6 +222,7 @@ test('chess.com: while the public API is behind, a finished page can be played i
   const game = await loadChessComGame(page, { kind: 'live', id: '5550001' }, { fetchJson: net.fetchJson, now: NOW });
   assert.equal(game.source, 'page');
   assert.equal(game.waitingForPublicApi, true);
+  assert.deepEqual(game.lookAgain, { name: 'Anna' });
   assert.equal(game.white.name, 'Anna');
   assert.equal(game.black.name, 'Ben');
   assert.equal(game.me, 'b');

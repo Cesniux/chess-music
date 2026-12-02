@@ -1,7 +1,7 @@
 // The small player that opens when you click the Chess Music icon.
 
 import { readGamePage } from '../src/page-reader.js';
-import { identifyPage, loadChessComGame, loadLichessGame, GameError } from '../src/sources.js';
+import { identifyPage, loadChessComGame, lookAgainChessCom, loadLichessGame, GameError } from '../src/sources.js';
 import { buildSong, formatClock } from '../src/song.js';
 import { SongPlayer } from '../src/synth.js';
 import { buildMidiSet } from '../src/midi.js';
@@ -11,6 +11,14 @@ import { setupCredit } from './credit.js';
 
 const VERSION = chrome.runtime.getManifest().version;
 const $ = (id) => document.getElementById(id);
+
+/**
+ * A game that has just ended needs a few seconds to reach Chess.com's public record.
+ * If the first look comes too early, we wait this long and look once more.
+ * (The automatic tests shorten it with "?patience=".)
+ */
+const PATIENCE = Number(new URLSearchParams(location.search).get('patience') ?? 6000);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const GOLD = '#ffcf6b';
 const VIOLET = '#b89cff';
@@ -37,6 +45,7 @@ const state = {
   length: [30, 60, 120].includes(memory.get('length')) ? memory.get('length') : 60,
   details: { version: VERSION },
   raf: 0,
+  loads: 0, // counts page loads of the player, so late answers for an old view are dropped
 };
 
 // ------------------------------------------------------------ views
@@ -129,6 +138,8 @@ function rememberGame(id, game) {
 }
 
 async function load({ fresh = false } = {}) {
+  const turn = ++state.loads;
+  $('loading-text').textContent = 'Listening for your game…';
   show('view-loading');
   stopPlayer();
   try {
@@ -156,17 +167,38 @@ async function load({ fresh = false } = {}) {
     writeDetails();
 
     const env = { fetchJson, now: Date.now(), rememberedName: memory.get('chesscom-name', null) };
-    const game = state.id.site === 'lichess.org'
-      ? await loadLichessGame(state.page || {}, state.id, env)
-      : await loadChessComGame(state.page || {}, state.id, env);
+    let game;
+    if (state.id.site === 'lichess.org') {
+      game = await loadLichessGame(state.page || {}, state.id, env);
+    } else {
+      try {
+        game = await loadChessComGame(state.page || {}, state.id, env);
+      } catch (error) {
+        // Too early? Wait a few seconds and look once more, in the other player's record.
+        const again = error instanceof GameError && error.code === 'not-ready' && error.details && error.details.lookAgain;
+        if (!again) throw error;
+        $('loading-text').textContent = 'A game that has just ended needs a few seconds to reach the public record. Looking once more…';
+        await sleep(PATIENCE);
+        if (turn !== state.loads) return undefined;
+        let second = null;
+        try { second = await lookAgainChessCom(state.page || {}, state.id, again.name, env); } catch { /* keep the first answer */ }
+        if (!second) throw error;
+        second.info.tried = [...(error.details.tried || []), ...second.info.tried];
+        game = second;
+      }
+    }
+    if (turn !== state.loads) return undefined;
     rememberGame(state.id, game);
     return showPlayer(game);
   } catch (error) {
+    if (turn !== state.loads) return undefined;
     if (error instanceof GameError) {
       state.details.problem = { code: error.code, message: error.message, ...error.details };
       writeDetails();
       const base = MESSAGES[error.code] || { title: 'Something went wrong', retry: true };
-      return showMessage({ ...base, body: base.body || error.message });
+      // On Chess.com a wrong name can be the reason: let the name be typed in.
+      const askName = base.askName || (error.code === 'not-found' && state.id.site === 'chess.com' && error.details.verdict !== 'older');
+      return showMessage({ ...base, body: base.body || error.message, askName });
     }
     state.details.problem = { message: String((error && error.message) || error) };
     writeDetails();
@@ -192,6 +224,13 @@ function niceDate(iso) {
   return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 }
 
+const VARIANTS = {
+  chess960: 'Chess960', oddschess: 'Odds chess', kingofthehill: 'King of the Hill', threecheck: 'Three-check',
+  crazyhouse: 'Crazyhouse', bughouse: 'Bughouse', antichess: 'Antichess', atomic: 'Atomic', horde: 'Horde',
+  racingkings: 'Racing Kings', fromposition: 'From a set position',
+};
+const niceVariant = (variant) => VARIANTS[String(variant).toLowerCase()] || String(variant);
+
 function niceSpan(seconds) {
   const s = Math.round(seconds);
   if (s < 60) return `${s} s`;
@@ -216,7 +255,7 @@ function showPlayer(game) {
   const tc = game.timeControlText && game.timeControlText.toLowerCase() !== (game.timeClass || '').toLowerCase() ? game.timeControlText : '';
   $('facts').textContent = [
     [speed, tc].filter(Boolean).join(' '),
-    game.variant ? game.variant : '',
+    game.variant ? niceVariant(game.variant) : '',
     niceDate(game.date),
     `${fullMoves} move${fullMoves === 1 ? '' : 's'}`,
   ].filter(Boolean).join(' · ');
@@ -240,14 +279,44 @@ function showPlayer(game) {
     again.textContent = 'Look again';
     again.addEventListener('click', () => load({ fresh: true }));
     notice.appendChild(again);
+    if (game.lookAgain) lookAgainQuietly(game);
   } else {
     notice.hidden = true;
+  }
+
+  // Remember your Chess.com name on this computer, for pages where it cannot be read.
+  if (game.site === 'chess.com' && game.source === 'public-api' && game.meKnown && state.page && state.page.bottom) {
+    memory.set('chesscom-name', sideName(game, game.me));
   }
 
   show('view-player');
   writeDetails();
   startLoop();
   autoplay();
+}
+
+/**
+ * The page version is already playing. A few seconds later, look once more in the public record.
+ * If the exact clock times are there now, offer them. The music is never swapped without a click.
+ */
+async function lookAgainQuietly(pageGame) {
+  const turn = state.loads;
+  await sleep(PATIENCE);
+  if (turn !== state.loads || state.game !== pageGame) return;
+  let better = null;
+  try {
+    better = await lookAgainChessCom(state.page || {}, state.id, pageGame.lookAgain.name, { fetchJson, now: Date.now() });
+  } catch { /* the notice with "Look again" stays */ }
+  if (!better || turn !== state.loads || state.game !== pageGame) return;
+  rememberGame(state.id, better);
+  const notice = $('notice');
+  notice.textContent = 'The exact clock times have arrived. ';
+  const swap = document.createElement('button');
+  swap.type = 'button';
+  swap.className = 'link';
+  swap.textContent = 'Play the real rhythm';
+  swap.addEventListener('click', () => { stopPlayer(); showPlayer(better); });
+  notice.appendChild(swap);
 }
 
 function setSong(song, keepPlace) {
@@ -532,6 +601,8 @@ function writeDetails() {
     lines.push(`Page shows a final result: ${p.finished ? `yes (${p.resultText || '?'})` : 'no'}`);
     if (p.finished) lines.push(`Moves on the page: ${p.moves ? p.moves.length : 0} · move times on the page: ${p.times ? p.times.length : 0}`);
   }
+  if (p && p.error) lines.push(`Page reader problem: ${p.error}`);
+  if (d.pageError) lines.push(`Chrome did not let me read the page: ${d.pageError}`);
   if (p && p.site === 'lichess.org') lines.push(`Signed in on the page: ${p.user ? 'yes' : 'no'} · board seen from: ${p.orientation || 'unknown'}`);
   lines.push('', '--- for the maker ---', JSON.stringify({ ...d, song: state.song ? { notes: state.song.notes.length, even: state.song.even, duration: state.song.duration } : null }, null, 1));
   $('details').textContent = lines.join('\n');

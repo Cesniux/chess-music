@@ -141,16 +141,13 @@ export function gameFromChessComPage(page, id) {
   };
 }
 
-function monthsToTry(now) {
+/** How many months back we are willing to look for an older game. */
+export const MONTHS_BACK = 6;
+
+function monthBefore(now, back) {
   const d = new Date(now);
-  const y = d.getUTCFullYear();
-  const m = d.getUTCMonth(); // 0-based
-  const prev = new Date(Date.UTC(y, m - 1, 1));
-  const two = (v) => String(v).padStart(2, '0');
-  return [
-    { year: y, month: two(m + 1) },
-    { year: prev.getUTCFullYear(), month: two(prev.getUTCMonth() + 1) },
-  ];
+  const m = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - back, 1));
+  return { year: m.getUTCFullYear(), month: String(m.getUTCMonth() + 1).padStart(2, '0') };
 }
 
 function matchesGame(apiGame, id) {
@@ -160,53 +157,102 @@ function matchesGame(apiGame, id) {
   return apiGame.url.endsWith(`/${id.id}`);
 }
 
+/** The game numbers in one monthly archive, for games of the same kind (live or daily). */
+function gameNumbers(games, kind) {
+  const re = kind ? new RegExp(`/game/${kind}/(\\d+)$`) : /\/(\d+)$/;
+  const numbers = [];
+  for (const g of games) {
+    const m = g && typeof g.url === 'string' ? g.url.match(re) : null;
+    if (m) numbers.push(Number(m[1]));
+  }
+  return numbers;
+}
+
 export function publicApiUrl(username, year, month) {
   return `https://api.chess.com/pub/player/${encodeURIComponent(String(username).toLowerCase())}/games/${year}/${month}`;
 }
 
-/**
- * Look for one finished game in the public API.
- * Requests go one after another, never side by side (the API asks for that).
- * Returns { game: apiGame | null, tried: [{ url, status, games }] }.
- */
-export async function findInPublicApi(id, usernames, env) {
-  const { fetchJson, now = Date.now() } = env;
-  const [thisMonth, lastMonth] = monthsToTry(now);
-  const tried = [];
-  const names = usernames.filter(Boolean).filter((n, i, all) => all.findIndex((x) => sameName(x, n)) === i);
-  // The freshest month for each player first (each address is cached on its own), last month at the end.
-  const plan = [
-    ...names.map((name) => ({ name, when: thisMonth })),
-    ...names.slice(0, 1).map((name) => ({ name, when: lastMonth })),
-  ];
-  const unknown = new Set();
-  for (const step of plan) {
-    if (unknown.has(step.name.toLowerCase())) continue;
-    const url = publicApiUrl(step.name, step.when.year, step.when.month);
-    let res;
-    try {
-      res = await fetchJson(url);
-    } catch (error) {
-      tried.push({ url, status: 'network error' });
-      throw new GameError('network', 'I could not reach Chess.com\'s public API.', { tried, cause: String(error) });
-    }
-    const games = res.json && Array.isArray(res.json.games) ? res.json.games : [];
-    tried.push({ url, status: res.status, games: games.length });
-    if (res.status === 429) throw new GameError('busy', 'Chess.com\'s public API asks us to slow down. Please try again in a minute.', { tried });
-    if (res.status === 404 || res.status === 410) { unknown.add(step.name.toLowerCase()); continue; }
-    if (res.status !== 200 || !res.json) {
-      // For example a 403 from a security wall, or a server error. Never mistake this for "no such game".
-      throw new GameError('refused', `Chess.com's public API did not answer properly (error ${res.status}). Please try again in a little while.`, { tried });
-    }
-    const game = games.find((g) => matchesGame(g, id));
-    if (game) return { game, tried };
+/** One request to the public API. Returns { status, games } (games is null for an unknown player). */
+async function askArchive(name, when, env, tried) {
+  const url = publicApiUrl(name, when.year, when.month);
+  let res;
+  try {
+    res = await env.fetchJson(url);
+  } catch (error) {
+    tried.push({ url, status: 'network error' });
+    throw new GameError('network', 'I could not reach Chess.com\'s public API.', { tried, cause: String(error) });
   }
-  return { game: null, tried };
+  const games = res.json && Array.isArray(res.json.games) ? res.json.games : null;
+  tried.push({ url, status: res.status, games: games ? games.length : undefined });
+  if (res.status === 429) throw new GameError('busy', 'Chess.com\'s public API asks us to slow down. Please try again in a minute.', { tried });
+  if (res.status === 404 || res.status === 410) return { status: res.status, games: null };
+  if (res.status !== 200 || !games) {
+    // For example a 403 from a security wall, or a server error. Never mistake this for "no such game".
+    throw new GameError('refused', `Chess.com's public API did not answer properly (error ${res.status}). Please try again in a little while.`, { tried });
+  }
+  return { status: 200, games };
+}
+
+/**
+ * Look for one finished game in one player's public record.
+ * Requests go one after another, never side by side (the API asks for that).
+ *
+ * Game numbers grow with time. So after each monthly archive we know which way to go:
+ *   - the number is higher than every published game  -> "newer": it has just ended
+ *     (or is still being played) and is not published yet. Looking further back is pointless.
+ *   - the number is lower than this month's games      -> "older": look one month further back.
+ *   - the number lies inside the month but is missing  -> "not-there" for this player.
+ *
+ * Returns { game: apiGame | null, verdict, tried }.
+ * verdict: 'found' | 'newer' | 'older' | 'not-there' | 'unknown-player' | 'unknown'
+ */
+export async function findInPublicApi(id, name, env) {
+  const now = env.now === undefined ? Date.now() : env.now;
+  const tried = [];
+  const target = /^\d+$/.test(String(id.id)) ? Number(id.id) : null;
+  let verdict = 'unknown';
+  let nothingNewerSeen = true; // no game of this kind in the months looked at so far
+
+  for (let back = 0; back <= MONTHS_BACK; back++) {
+    const res = await askArchive(name, monthBefore(now, back), env, tried);
+    if (!res.games) {
+      if (back === 0) verdict = 'unknown-player';
+      break;
+    }
+    const game = res.games.find((g) => matchesGame(g, id));
+    if (game) return { game, verdict: 'found', tried };
+
+    if (target === null) {
+      // No number to compare with: this month and last month, then stop.
+      if (back >= 1) break;
+      continue;
+    }
+    const numbers = gameNumbers(res.games, id.kind);
+    if (!numbers.length) {
+      // An empty month tells nothing. Two empty months in a row with nothing newer: stop guessing.
+      if (nothingNewerSeen && back >= 1) break;
+      continue;
+    }
+    const highest = Math.max(...numbers);
+    const lowest = Math.min(...numbers);
+    if (target > highest) {
+      verdict = nothingNewerSeen ? 'newer' : 'not-there';
+      break;
+    }
+    nothingNewerSeen = false;
+    if (target < lowest) { verdict = 'older'; continue; }
+    verdict = 'not-there';
+    break;
+  }
+  return { game: null, verdict, tried };
 }
 
 /**
  * Chess.com: page facts in, game out.
  * page: what readGamePage() returned. id: from identifyPage(). env: { fetchJson, now, rememberedName }.
+ *
+ * When the game is not published yet, the answer carries "lookAgain": the name of a player whose
+ * record is worth one more look a few seconds later (see lookAgainChessCom).
  */
 export async function loadChessComGame(page, id, env) {
   if (!id || !id.id) {
@@ -233,33 +279,70 @@ export async function loadChessComGame(page, id, env) {
     throw new GameError('need-name', 'I could not read the player names from this page.', info);
   }
 
-  let found;
+  const playFromPage = (extra = {}) => {
+    const game = finishChessCom(fromPage, page, info);
+    game.waitingForPublicApi = true;
+    Object.assign(game, extra);
+    return game;
+  };
+
+  let verdict = 'unknown';
+  let asked = null;
   try {
-    found = await findInPublicApi(id, names, env);
+    for (const name of names) {
+      const look = await findInPublicApi(id, name, env);
+      info.tried.push(...look.tried);
+      verdict = look.verdict;
+      asked = name;
+      if (look.game) {
+        info.verdict = 'found';
+        return finishChessCom(gameFromChessComApi(look.game), page, info);
+      }
+      // "newer", "older" and "unknown" are about time, not about whose record we read: another name will not help.
+      if (verdict !== 'not-there' && verdict !== 'unknown-player') break;
+    }
   } catch (error) {
     // The public API could not be reached. If the page itself shows the finished game, play that for now.
     if (!(error instanceof GameError) || !fromPage) throw error;
-    info.tried = (error.details && error.details.tried) || [];
+    info.tried.push(...((error.details && error.details.tried) || []));
     info.apiProblem = error.message;
-    const game = finishChessCom(fromPage, page, info);
-    game.waitingForPublicApi = true;
-    return game;
+    return playFromPage();
   }
-  info.tried = found.tried;
-  if (found.game) return finishChessCom(gameFromChessComApi(found.game), page, info);
+  info.verdict = verdict;
 
-  if (fromPage) {
-    const game = finishChessCom(fromPage, page, info);
-    game.waitingForPublicApi = true;
-    return game;
+  // Not published yet? Then one more look, a little later, is worth it. The other player's record
+  // is a different address, so it is fetched fresh.
+  const timing = verdict === 'newer' || verdict === 'unknown';
+  const lookAgain = timing ? { name: names.find((n) => !sameName(n, asked)) || asked } : null;
+
+  if (fromPage) return playFromPage(lookAgain ? { lookAgain } : {});
+
+  if (timing) {
+    throw new GameError(
+      'not-ready',
+      page.finished === false && page.diag && page.diag.list
+        ? 'This game is not finished yet, or its record has not reached Chess.com\'s public API.'
+        : 'This game is not in Chess.com\'s public API yet.',
+      { ...info, lookAgain },
+    );
   }
-  throw new GameError(
-    'not-ready',
-    page.finished === false && page.diag && page.diag.list
-      ? 'This game is not finished yet, or its record has not reached Chess.com\'s public API.'
-      : 'This game is not in Chess.com\'s public API yet.',
-    info,
-  );
+  if (verdict === 'older') {
+    throw new GameError('not-found', `I looked ${MONTHS_BACK} months back in Chess.com's public record and did not find this game.`, info);
+  }
+  throw new GameError('not-found', 'I did not find this game in the public record of these players.', info);
+}
+
+/**
+ * One more look, a few seconds after the first: only this month's record of one player.
+ * Returns the game, or null if it is still not there.
+ */
+export async function lookAgainChessCom(page, id, name, env) {
+  const now = env.now === undefined ? Date.now() : env.now;
+  const tried = [];
+  const res = await askArchive(name, monthBefore(now, 0), env, tried);
+  const found = res.games ? res.games.find((g) => matchesGame(g, id)) : null;
+  if (!found) return null;
+  return finishChessCom(gameFromChessComApi(found), page || {}, { tried, names: [name], verdict: 'found' });
 }
 
 function finishChessCom(game, page, info) {

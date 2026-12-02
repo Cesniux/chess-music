@@ -45,7 +45,7 @@ writeFileSync(path.join(ext, 'manifest.json'), JSON.stringify(manifest, null, 2)
 // Chrome names an unpacked extension after its folder path.
 const extensionId = createHash('sha256').update(ext).digest('hex').slice(0, 32)
   .split('').map((c) => String.fromCharCode('a'.charCodeAt(0) + parseInt(c, 16))).join('');
-const popupUrl = (tabId) => `chrome-extension://${extensionId}/popup/popup.html${tabId === undefined ? '' : `?tab=${tabId}`}`;
+const popupUrl = (tabId) => `chrome-extension://${extensionId}/popup/popup.html${tabId === undefined ? '' : `?tab=${tabId}&patience=150`}`;
 
 const results = [];
 let context;
@@ -94,12 +94,13 @@ async function setup() {
 }
 
 /** Open a pretend page in a tab, then open the player for that tab. Returns { tab, popup }. */
-async function openPlayerFor(address, html) {
+async function openPlayerFor(address, html, prepare = null) {
   pages.set(address.split('#')[0], html);
   const tab = await context.newPage();
   await tab.goto(address);
   const popup = await context.newPage();
   await popup.goto(popupUrl());
+  if (prepare) await popup.evaluate(prepare);
   const tabId = await popup.evaluate(async (wanted) => {
     const tabs = await chrome.tabs.query({});
     const hit = tabs.find((t) => t.url === wanted);
@@ -190,7 +191,7 @@ async function main() {
     const box = await popup.locator('#timeline').boundingBox();
     await popup.mouse.click(box.x + box.width * 0.97, box.y + box.height / 2);
     assert.equal(await popup.locator('#play').getAttribute('aria-label'), 'Play');
-    assert.notEqual(await text(popup, 'time-now'), held);
+    await popup.waitForFunction((before) => document.getElementById('time-now').textContent !== before, held, { timeout: 3000 });
     await popup.locator('#play').click();
     await popup.waitForFunction(() => document.getElementById('play').getAttribute('aria-label') === 'Play', null, { timeout: 15000 });
     assert.equal(await text(popup, 'time-now'), await text(popup, 'time-all'));
@@ -280,14 +281,17 @@ async function main() {
   });
 
   await check('chess.com: a game in progress is left alone', async () => {
-    api.set(archiveUrl('ben'), json({ games: [] }));
+    // Ben's public record holds only older games; the one on the page is newer and still running.
+    api.set(archiveUrl('ben'), json(archive));
     api.set(archiveUrl('anna'), json({ games: [] }));
-    api.set(archiveUrl('ben', lastMonth), json({ games: [] }));
     const address = 'https://www.chess.com/game/live/100000000777';
+    const before = requests.length;
     const { tab, popup } = await openPlayerFor(address, chessComGamePage({ game: blitz, bottom: 'b', finished: false, upTo: 21 }));
     assert.ok(await visible(popup, 'view-message'));
     assert.equal(await text(popup, 'message-title'), 'Not finished, or not published yet');
     assert.ok(await visible(popup, 'retry'));
+    // One look at my record, then (a little later) one look at my opponent's. Nothing else.
+    assert.deepEqual(requests.slice(before).filter((u) => u.startsWith('https://api.chess.com/')), [archiveUrl('ben'), archiveUrl('anna')]);
     // The page reader stopped before the moves: none of them left the page.
     await popup.locator('#about-toggle').click();
     const details = await text(popup, 'details');
@@ -301,9 +305,8 @@ async function main() {
   await check('chess.com: finished but not yet in the public API -> plays from the page, then upgrades', async () => {
     const address = 'https://www.chess.com/game/live/100000000888';
     const game = { ...blitz, url: address };
-    api.set(archiveUrl('ben'), json({ games: [] }));
+    api.set(archiveUrl('ben'), json(archive));
     api.set(archiveUrl('anna'), json({ games: [] }));
-    api.set(archiveUrl('ben', lastMonth), json({ games: [] }));
     const { tab, popup } = await openPlayerFor(address, chessComGamePage({ game: blitz, bottom: 'b' }));
     assert.ok(await visible(popup, 'view-player'));
     assert.ok(await visible(popup, 'notice'));
@@ -320,6 +323,35 @@ async function main() {
     api.set(archiveUrl('ben'), json(archive));
   });
 
+  await check('chess.com: the exact clock times arrive a few seconds later -> offered, never swapped unasked', async () => {
+    const address = 'https://www.chess.com/game/live/100000000890';
+    api.set(archiveUrl('ben'), json(archive)); // my record: not there yet
+    api.set(archiveUrl('anna'), json({ games: [{ ...blitz, url: address }] })); // my opponent's record: fresh, has it
+    const { tab, popup } = await openPlayerFor(address, chessComGamePage({ game: blitz, bottom: 'b' }));
+    assert.ok(await visible(popup, 'view-player'));
+    assert.match(await text(popup, 'rhythm'), /even steps/);
+    await popup.waitForFunction(() => /have arrived/.test(document.getElementById('notice').textContent), null, { timeout: 8000 });
+    assert.match(await text(popup, 'rhythm'), /even steps/, 'still the page version until you say so');
+    await popup.locator('#notice button').click();
+    await popup.waitForFunction(() => document.getElementById('notice').hidden);
+    assert.equal(await text(popup, 'rhythm'), 'The game took 1 min 41 s. Here it plays 1.8× faster.');
+    await closeAll(tab, popup);
+    api.set(archiveUrl('anna'), json({ games: [] }));
+  });
+
+  await check('chess.com: clicked a few seconds too early -> waits, looks once more, then plays', async () => {
+    const address = 'https://www.chess.com/game/live/100000000891';
+    api.set(archiveUrl('ben'), json(archive));
+    api.set(archiveUrl('anna'), json({ games: [{ ...blitz, url: address }] }));
+    // The page shows no final result that the reader recognises, so there is no page version to play.
+    const { tab, popup } = await openPlayerFor(address, chessComGamePage({ game: blitz, bottom: 'b', finished: false }));
+    assert.ok(await visible(popup, 'view-player'));
+    assert.equal(await text(popup, 'rhythm'), 'The game took 1 min 41 s. Here it plays 1.8× faster.');
+    assert.ok(!(await visible(popup, 'notice')));
+    await closeAll(tab, popup);
+    api.set(archiveUrl('anna'), json({ games: [] }));
+  });
+
   await check('chess.com: move times shown on the page are used while the public API is behind', async () => {
     const address = 'https://www.chess.com/game/live/100000000889';
     api.set(archiveUrl('ben'), json({ games: [] }));
@@ -332,7 +364,9 @@ async function main() {
 
   await check('chess.com: names not readable -> asks for a username, then finds the game', async () => {
     const address = 'https://www.chess.com/game/live/100000000002';
-    const { tab, popup } = await openPlayerFor(address, chessComGamePage({ game: archive.games[1], names: false, finished: false, upTo: 0, listTag: 'div' }));
+    // (An earlier game made the player remember "Ben" as my name. Forget it, as on a fresh computer.)
+    const forget = () => localStorage.removeItem('chess-music.chesscom-name');
+    const { tab, popup } = await openPlayerFor(address, chessComGamePage({ game: archive.games[1], names: false, finished: false, upTo: 0, listTag: 'div' }), forget);
     assert.equal(await text(popup, 'message-title'), 'Whose game is this?');
     api.set(archiveUrl('clara'), json(archive));
     await popup.locator('#name-input').fill('Clara');
@@ -342,6 +376,20 @@ async function main() {
     assert.match(await text(popup, 'facts'), /Blitz 3\+2/);
     assert.match(await text(popup, 'me-text'), /^You played White \(Clara\)\.$|^I guessed you played White \(Clara\)\.$/);
     await closeAll(tab, popup);
+  });
+
+  await check('chess.com: my name is remembered on this computer, for pages where it cannot be read', async () => {
+    // First a normal game, where "Ben" is read beside the board ...
+    const one = await openPlayerFor(GAME_URL, chessComGamePage({ game: blitz, bottom: 'b' }), () => localStorage.clear());
+    assert.ok(await visible(one.popup, 'view-player'));
+    await closeAll(one.tab, one.popup);
+    // ... then a page without readable names: the remembered name finds the game without asking.
+    const address = 'https://www.chess.com/game/live/100000000004';
+    const two = await openPlayerFor(address, chessComGamePage({ game: archive.games[3], names: false, finished: false, upTo: 0, listTag: 'div' }));
+    assert.ok(await visible(two.popup, 'view-player'));
+    assert.equal(await text(two.popup, 'white-name'), 'Greta');
+    assert.match(await text(two.popup, 'facts'), /Odds chess/);
+    await closeAll(two.tab, two.popup);
   });
 
   await check('chess.com: opening the same game again asks nobody (kept on this computer)', async () => {
